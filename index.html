@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NES PPU 渲染器 NES PPU Renderer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#14101f;color:#efeaf8}
+header{max-width:1150px;margin:auto;padding:20px 16px 6px}h1{margin:0;font-size:1.5rem}h1 span{color:#ff6b6b;font-size:1rem}
+.sub{color:#b3aac9;line-height:1.6}.wrap{max-width:1150px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+@media(min-width:920px){.wrap{grid-template-columns:1fr 400px}}
+.card{background:#211a33;border:1px solid #3a2f57;border-radius:14px;padding:16px}h2{font-size:1.02rem;margin:0 0 12px;color:#ffc2c2}
+#screen{width:100%;aspect-ratio:256/240;image-rendering:pixelated;background:#000;border-radius:10px;display:block}
+#ntCanvas{width:100%;image-rendering:pixelated;background:#000;border-radius:8px;display:block;cursor:crosshair}
+#patCanvas{width:100%;max-width:256px;image-rendering:pixelated;background:#000;border-radius:8px;display:block;cursor:crosshair}
+#tileEdit{display:grid;grid-template-columns:repeat(8,34px);gap:3px}.px{width:34px;height:34px;border:1px solid #4a3d70;border-radius:5px;cursor:pointer;padding:0}
+button{background:#ff6b6b;color:#2b0606;border:0;border-radius:9px;padding:9px 12px;font-weight:700;cursor:pointer;margin:3px 2px}
+button.ghost{background:#342a52;color:#efeaf8}button.sel{outline:3px solid #ffd166}
+label{display:block;font-size:.88rem;color:#cdc4e6;margin:11px 0 4px}input[type=range]{width:100%;accent-color:#ff6b6b}
+select,input[type=number]{background:#171126;color:#fff;border:1px solid #4a3d70;border-radius:8px;padding:8px;width:100%}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:.85rem;line-height:1.65;white-space:pre-wrap;word-break:break-all}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:9px}.stat{background:#171126;border-radius:10px;padding:10px}.stat small{color:#9a8fc0;display:block}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.pal{display:flex;gap:4px;flex-wrap:wrap}.sw{width:26px;height:26px;border-radius:6px;border:2px solid #55487d;cursor:pointer;padding:0}
+footer{max-width:1150px;margin:auto;padding:0 16px 28px;color:#978cb5;font-size:.83rem;line-height:1.6}
+</style></head><body>
+<header><h1>📺 NES PPU 渲染器 <span>NES PPU Renderer</span></h1>
+<p class="sub">週期級（cycle-level）模擬 NES Picture Processing Unit：341 dots × 262 掃描線、loopy v/t/x/w 捲動暫存器、背景圖磚抓取（NT→AT→圖案低/高位元組）與移位暫存器、精靈評估、sprite-0 hit、VBlank/NMI 旗標。下方場景可直接編輯：點圖案改像素、點命名表塗圖磚、拖捲動看 loopy 暫存器變化。</p></header>
+<main class="wrap">
+<section style="display:grid;gap:14px;align-content:start">
+<div class="card"><h2>畫面輸出（256×240）</h2><canvas id="screen" width="256" height="240" aria-label="NES PPU 畫面"></canvas>
+<div style="margin-top:10px"><button id="playBtn">⏸ 暫停</button><button id="cycBtn" class="ghost">單步 1 cycle</button><button id="lineBtn" class="ghost">單步掃描線</button><button id="frameBtn" class="ghost">單步影格</button><button id="resetBtn" class="ghost">重置場景</button></div>
+<div class="row">
+<div><label>水平捲動 X <span id="sxVal"></span></label><input id="scrollX" type="range" min="0" max="511" value="0"></div>
+<div><label>垂直捲動 Y <span id="syVal"></span></label><input id="scrollY" type="range" min="0" max="479" value="0"></div>
+<div><label>Sprite 0 X <span id="spxVal"></span></label><input id="sprX" type="range" min="0" max="255" value="120"></div>
+<div><label>Sprite 0 Y <span id="spyVal"></span></label><input id="sprY" type="range" min="0" max="239" value="150"></div>
+</div>
+<div><button id="bgBtn" class="ghost">背景：開</button><button id="sprBtn" class="ghost">精靈：開</button><button id="clipBtn" class="ghost">左側 8px 裁切：關</button>
+<select id="mirror" style="width:auto" aria-label="命名表鏡像"><option value="horizontal">水平鏡像</option><option value="vertical">垂直鏡像</option></select></div>
+<p class="sub" id="hitNote"></p></div>
+<div class="card"><h2>命名表編輯（點選塗上目前圖磚；顯示 64×60 圖磚含鏡像）</h2>
+<canvas id="ntCanvas" width="512" height="480"></canvas></div>
+</section>
+<section style="display:grid;gap:14px;align-content:start">
+<div class="card"><h2>PPU 暫存器狀態</h2><div class="grid" id="regs"></div>
+<div class="mono" id="loopy" style="margin-top:10px"></div></div>
+<div class="card"><h2>圖案表（CHR，點選圖磚）</h2><canvas id="patCanvas" width="128" height="256"></canvas>
+<label>目前圖磚 <span id="tileVal"></span></label><input id="tileSel" type="range" min="0" max="255" value="1">
+<h2 style="margin-top:14px">圖磚像素編輯（點選循環 0→1→2→3）</h2><div id="tileEdit"></div></div>
+<div class="card"><h2>調色盤（點色票循環 NES 主調色盤）</h2><div id="palettes"></div>
+<p class="sub">背景調色盤 0–3 與精靈調色盤 0–3；每組第 0 色共用背景色（$3F00 鏡像規則）。</p></div>
+<div class="card"><h2>實作範圍</h2><p class="sub">暫存器 $2000–$2007（含鏡像）、OAM DMA 介面（oamDma）、loopy 捲動、coarse X/Y 遞增與水平/垂直複製、圖磚抓取狀態機、屬性表象限解碼、8×8 精靈（翻轉/優先序/每行 8 個上限與 overflow 旗標）、sprite-0 hit（含 x=255 與左側裁切規則）、奇數影格跳過 1 dot、$2007 讀取緩衝與調色盤即時讀取、命名表水平/垂直鏡像。簡化：8×16 精靈、灰階/強調位元、精確的精靈評估時序與 $2007 讀寫對渲染的干擾未模擬。</p></div>
+</section></main>
+<footer>免責聲明：本網站為非營利教育用途，僅供教學與研究。場景圖案為本站原創示範，不含任何受版權保護的遊戲圖形或 ROM；NES 為其權利人的商標，本站與其無隸屬關係。</footer>
+<script>
+'use strict';
+/* ================= NES PPU (cycle-level) ================= */
+const NES_PALETTE=[[84,84,84],[0,30,116],[8,16,144],[48,0,136],[68,0,100],[92,0,48],[84,4,0],[60,24,0],[32,42,0],[8,58,0],[0,64,0],[0,60,0],[0,50,60],[0,0,0],[0,0,0],[0,0,0],
+[152,150,152],[8,76,196],[48,50,236],[92,30,228],[136,20,176],[160,20,100],[152,34,32],[120,60,0],[84,90,0],[40,114,0],[8,124,0],[0,118,40],[0,102,120],[0,0,0],[0,0,0],[0,0,0],
+[236,238,236],[76,154,236],[120,124,236],[176,98,236],[228,84,236],[236,88,180],[236,106,100],[212,136,32],[160,170,0],[116,196,0],[76,208,32],[56,204,108],[56,180,204],[60,60,60],[0,0,0],[0,0,0],
+[236,238,236],[168,204,236],[188,188,236],[212,178,236],[236,174,236],[236,174,212],[236,180,176],[228,196,144],[204,210,120],[180,222,120],[168,226,144],[152,226,180],[160,214,228],[160,162,160],[0,0,0],[0,0,0]];
+function createPPU(){
+  const p={};
+  p.chr=new Uint8Array(0x2000);          // pattern tables (CHR RAM)
+  p.nametable=new Uint8Array(0x800);     // 2KB internal VRAM
+  p.palette=new Uint8Array(32);
+  p.oam=new Uint8Array(256);
+  p.framebuffer=new Uint8Array(256*240); // NES master palette indices
+  p.mirroring='horizontal';
+  p.ctrl=0;p.mask=0;p.status=0;p.oamAddr=0;
+  p.v=0;p.t=0;p.x=0;p.w=0;               // loopy registers
+  p.readBuffer=0;p.scanline=261;p.dot=0;p.frame=0;p.oddFrame=false;
+  p.sprite0Hit=false;p.spriteOverflow=false;p.nmiPending=false;
+  p.bgShiftLo=0;p.bgShiftHi=0;p.atShiftLo=0;p.atShiftHi=0;
+  p.nextTileId=0;p.nextAttr=0;p.nextLo=0;p.nextHi=0;
+  p.fetchLog=[];p.lastFetch={nt:0,at:0,ptLo:0,ptHi:0};
+  p.lineSprites=[]; // evaluated sprites for current scanline
+  const rendering=()=>!!(p.mask&0x18);
+  p.rendering=rendering;
+  /* ---- VRAM address mapping ---- */
+  // horizontal mirroring: $2000=$2400, $2800=$2C00 ; vertical: $2000=$2800, $2400=$2C00
+  function ntPhys(addr){const a=(addr-0x2000)&0xFFF;
+    const bank=p.mirroring==='horizontal'?((a>>11)&1):((a>>10)&1);
+    return bank*0x400+(a&0x3FF);}
+  p.vramRead=function(addr){addr&=0x3FFF;
+    if(addr<0x2000)return p.chr[addr];
+    if(addr<0x3F00)return p.nametable[ntPhys(addr)];
+    let a=addr&0x1F;if(a===0x10||a===0x14||a===0x18||a===0x1C)a-=0x10;
+    return p.palette[a]&0x3F;};
+  p.vramWrite=function(addr,val){addr&=0x3FFF;val&=255;
+    if(addr<0x2000){p.chr[addr]=val;return;}
+    if(addr<0x3F00){p.nametable[ntPhys(addr)]=val;return;}
+    let a=addr&0x1F;if(a===0x10||a===0x14||a===0x18||a===0x1C)a-=0x10;
+    p.palette[a]=val&0x3F;};
+  /* ---- loopy increments ---- */
+  p.incCoarseX=function(){if((p.v&0x1F)===31){p.v&=~0x1F;p.v^=0x0400;}else p.v=(p.v+1)&0x7FFF;};
+  p.incY=function(){if((p.v&0x7000)!==0x7000){p.v=(p.v+0x1000)&0x7FFF;}
+    else{p.v&=~0x7000;let y=(p.v&0x03E0)>>5;
+      if(y===29){y=0;p.v^=0x0800;}else if(y===31)y=0;else y++;
+      p.v=(p.v&~0x03E0)|(y<<5);}};
+  p.copyX=function(){p.v=(p.v&~0x041F)|(p.t&0x041F);};
+  p.copyY=function(){p.v=(p.v&~0x7BE0)|(p.t&0x7BE0);};
+  p.setScroll=function(sx,sy){
+    p.writeReg(0x2000,(p.ctrl&0xFC)|(((sx>>8)&1)|(((sy>>8)&1)<<1)));
+    p.w=0;p.writeReg(0x2005,sx&255);p.writeReg(0x2005,sy%240);};
+  /* ---- CPU register interface $2000-$2007 ---- */
+  p.writeReg=function(addr,val){val&=255;const r=addr&7;
+    switch(r){
+      case 0:p.ctrl=val;p.t=(p.t&~0x0C00)|((val&3)<<10);break;
+      case 1:p.mask=val;break;
+      case 2:break;
+      case 3:p.oamAddr=val;break;
+      case 4:p.oam[p.oamAddr]=val;p.oamAddr=(p.oamAddr+1)&255;break;
+      case 5:if(p.w===0){p.x=val&7;p.t=(p.t&~0x1F)|((val>>3)&0x1F);p.w=1;}
+        else{p.t=(p.t&~0x73E0)|((val&7)<<12)|(((val>>3)&0x1F)<<5);p.w=0;}break;
+      case 6:if(p.w===0){p.t=(p.t&0x00FF)|((val&0x3F)<<8);p.w=1;}
+        else{p.t=(p.t&0xFF00)|val;p.v=p.t;p.w=0;}break;
+      case 7:p.vramWrite(p.v&0x3FFF,val);p.v=(p.v+((p.ctrl&4)?32:1))&0x7FFF;break;}};
+  p.readReg=function(addr){const r=addr&7;
+    switch(r){
+      case 2:{const s=(p.status&0xE0)|(p.sprite0Hit?0x40:0)|(p.spriteOverflow?0x20:0);
+        p.status&=~0x80;p.w=0;return s;}
+      case 4:return p.oam[p.oamAddr];
+      case 7:{const a=p.v&0x3FFF;let result;
+        if(a>=0x3F00){result=p.vramRead(a);p.readBuffer=p.vramRead(a-0x1000);}
+        else{result=p.readBuffer;p.readBuffer=p.vramRead(a);}
+        p.v=(p.v+((p.ctrl&4)?32:1))&0x7FFF;return result;}
+      default:return 0;}};
+  p.oamDma=function(bytes){for(let i=0;i<256;i++)p.oam[(p.oamAddr+i)&255]=bytes[i];};
+  /* ---- background fetch state machine ---- */
+  function loadShifters(){
+    p.bgShiftLo=(p.bgShiftLo&0xFF00)|p.nextLo;
+    p.bgShiftHi=(p.bgShiftHi&0xFF00)|p.nextHi;
+    p.atShiftLo=(p.atShiftLo&0xFF00)|((p.nextAttr&1)?0xFF:0);
+    p.atShiftHi=(p.atShiftHi&0xFF00)|((p.nextAttr&2)?0xFF:0);}
+  function fetchStep(){
+    const dot=p.dot,phase=(dot-1)%8;
+    if(dot%8===1&&dot!==1)loadShifters();
+    if(phase===0){p.lastFetch.nt=0x2000|(p.v&0x0FFF);p.nextTileId=p.vramRead(p.lastFetch.nt);}
+    else if(phase===2){p.lastFetch.at=0x23C0|(p.v&0x0C00)|((p.v>>4)&0x38)|((p.v>>2)&0x07);
+      let at=p.vramRead(p.lastFetch.at);
+      if(p.v&0x0040)at>>=4; if(p.v&0x0002)at>>=2; p.nextAttr=at&3;}
+    else if(phase===4){const base=(p.ctrl&0x10)?0x1000:0;
+      p.lastFetch.ptLo=base+p.nextTileId*16+((p.v>>12)&7);p.nextLo=p.vramRead(p.lastFetch.ptLo);}
+    else if(phase===6){p.lastFetch.ptHi=p.lastFetch.ptLo+8;p.nextHi=p.vramRead(p.lastFetch.ptHi);}
+    else if(phase===7){if(dot!==256)p.incCoarseX();}}
+  function shiftBg(){p.bgShiftLo=(p.bgShiftLo<<1)&0xFFFF;p.bgShiftHi=(p.bgShiftHi<<1)&0xFFFF;
+    p.atShiftLo=(p.atShiftLo<<1)&0xFFFF;p.atShiftHi=(p.atShiftHi<<1)&0xFFFF;}
+  /* ---- sprite evaluation (per scanline) ---- */
+  function evaluateSprites(y){
+    p.lineSprites=[];let count=0;
+    for(let i=0;i<64;i++){const sy=p.oam[i*4]+1; // OAM Y is stored -1
+      if(y>=sy&&y<sy+8){count++;
+        if(p.lineSprites.length<8){const tile=p.oam[i*4+1],attr=p.oam[i*4+2],sx=p.oam[i*4+3];
+          let row=y-sy;if(attr&0x80)row=7-row;
+          const base=(p.ctrl&8)?0x1000:0;
+          let lo=p.vramRead(base+tile*16+row),hi=p.vramRead(base+tile*16+row+8);
+          if(attr&0x40){const rev=b=>{b=((b&0x55)<<1)|((b>>1)&0x55);b=((b&0x33)<<2)|((b>>2)&0x33);return((b<<4)|(b>>4))&255;};lo=rev(lo);hi=rev(hi);}
+          p.lineSprites.push({index:i,x:sx,lo,hi,attr});}}}
+    if(count>8)p.spriteOverflow=true;}
+  p.evaluateSprites=evaluateSprites;
+  function outputPixel(){
+    const x=p.dot-1,y=p.scanline;if(x<0||x>255||y<0||y>239)return;
+    let bgPix=0,bgPal=0;
+    if(p.mask&8){const bit=0x8000>>p.x;
+      bgPix=((p.bgShiftHi&bit)?2:0)|((p.bgShiftLo&bit)?1:0);
+      bgPal=((p.atShiftHi&bit)?2:0)|((p.atShiftLo&bit)?1:0);
+      if(x<8&&!(p.mask&2))bgPix=0;}
+    let sprPix=0,sprPal=0,sprPrio=0,sprIndex=-1;
+    if(p.mask&0x10){for(const s of p.lineSprites){const col=x-s.x;
+      if(col<0||col>7)continue;if(x<8&&!(p.mask&4))continue;
+      const bit=0x80>>col,pix=((s.hi&bit)?2:0)|((s.lo&bit)?1:0);
+      if(pix){sprPix=pix;sprPal=s.attr&3;sprPrio=(s.attr>>5)&1;sprIndex=s.index;break;}}}
+    if(sprIndex===0&&bgPix&&sprPix&&x!==255&&(p.mask&0x18)===0x18)p.sprite0Hit=true;
+    let palAddr;
+    if(bgPix===0&&sprPix===0)palAddr=0;
+    else if(sprPix===0||(bgPix&&sprPrio))palAddr=bgPal*4+bgPix; // priority bit=1 => behind bg
+    else palAddr=16+sprPal*4+sprPix;
+    p.framebuffer[y*256+x]=p.vramRead(0x3F00+palAddr)&0x3F;}
+  /* ---- one PPU cycle ---- */
+  p.stepCycle=function(){
+    const sl=p.scanline,dot=p.dot,visible=sl>=0&&sl<=239,pre=sl===261;
+    if(rendering()&&(visible||pre)){
+      // hardware order: shift (dots 2-257, 322-337), output, fetch/reload (9,17,...,329,337)
+      if((dot>=2&&dot<=257)||(dot>=322&&dot<=337))shiftBg();
+      if(visible&&dot>=1&&dot<=256)outputPixel();
+      if(dot>=1&&dot<=256||dot>=321&&dot<=336)fetchStep();
+      if(dot===337)loadShifters();
+      if(dot===256)p.incY();
+      if(dot===257){p.copyX();if(visible)evaluateSprites(sl);}
+      if(pre&&dot>=280&&dot<=304)p.copyY();
+      if(dot===0&&visible)evaluateSprites(sl);
+    }else if(visible&&dot>=1&&dot<=256){
+      // rendering off: backdrop colour (or palette entry at v if in palette range)
+      const a=p.v&0x3FFF;
+      p.framebuffer[sl*256+(dot-1)]=(a>=0x3F00?p.vramRead(a):p.vramRead(0x3F00))&0x3F;}
+    if(sl===241&&dot===1){p.status|=0x80;if(p.ctrl&0x80)p.nmiPending=true;}
+    if(pre&&dot===1){p.status&=~0x80;p.sprite0Hit=false;p.spriteOverflow=false;}
+    p.dot++;
+    if(p.dot>340){p.dot=0;p.scanline++;
+      if(p.scanline>261){p.scanline=0;p.frame++;p.oddFrame=!p.oddFrame;}}
+    // odd-frame dot skip on pre-render line
+    if(rendering()&&p.oddFrame&&p.scanline===261&&p.dot===339){p.dot=0;p.scanline=0;p.frame++;p.oddFrame=false;}
+    return p;};
+  p.stepScanline=function(){const sl=p.scanline;let n=0;
+    do{p.stepCycle();n++;}while(p.scanline===sl&&n<400);return n;};
+  p.stepFrame=function(){let n=0;for(let i=0;i<262;i++)n+=p.stepScanline();return n;};
+  p.reset=function(){p.ctrl=0;p.mask=0;p.status=0;p.v=0;p.t=0;p.x=0;p.w=0;p.oamAddr=0;
+    p.scanline=261;p.dot=0;p.frame=0;p.oddFrame=false;p.sprite0Hit=false;p.spriteOverflow=false;p.nmiPending=false;
+    p.framebuffer.fill(0);};
+  return p;
+}
+/* ---- editable demo scene (original art) ---- */
+function tileFromRows(rows){const out=new Uint8Array(16);
+  rows.forEach((row,y)=>{let lo=0,hi=0;for(let x=0;x<8;x++){const v=+row[x]||0,bit=7-x;
+    if(v&1)lo|=1<<bit;if(v&2)hi|=1<<bit;}out[y]=lo;out[y+8]=hi;});return out;}
+function loadDemoScene(p){
+  p.chr.fill(0);p.nametable.fill(0);p.oam.fill(0xFF);
+  const tiles={1:['00000000','01111110','01222110','01222110','01222110','01111110','00000000','00000000'], // block
+    2:['33333333','30033003','33333333','03300330','33333333','30033003','33333333','00000000'], // brick
+    3:['00030000','00030000','03333330','03333330','00333000','03303300','03000300','00000000'], // star
+    4:['00000000','00011000','00111100','01111110','11111111','11111111','00000000','00000000'], // hill top
+    5:['11111111','11111111','12121212','11111111','11111111','12121212','11111111','11111111'], // ground
+    6:['00111100','01111110','11111111','11111111','11111111','01111110','00111100','00000000'], // cloud/ball
+    7:['00000000','00100100','00000000','00000000','01000010','00111100','00000000','00000000']}; // face
+  for(const [id,rows]of Object.entries(tiles)){const b=tileFromRows(rows);
+    p.chr.set(b,(+id)*16);p.chr.set(b,0x1000+(+id)*16);}
+  // nametable 0: sky stars, hills, brick platform, ground
+  const nt=(x,y,t)=>{p.vramWrite(0x2000+y*32+x,t);};
+  for(let i=0;i<14;i++)nt((i*7+3)%32,1+(i%4),3);
+  for(let x=0;x<32;x++){nt(x,20,4);for(let y=21;y<24;y++)nt(x,y,5);nt(x,24,2);for(let y=25;y<30;y++)nt(x,y,5);}
+  for(let x=4;x<12;x++)nt(x,15,2);
+  for(let x=18;x<27;x++)nt(x,11,2);
+  nt(6,14,1);nt(22,10,1);nt(14,18,6);
+  // attribute table: bottom rows palette 1, platform area palette 2
+  for(let i=0;i<64;i++){const ay=Math.floor(i/8);p.vramWrite(0x23C0+i,ay>=5?0x55:(ay===3?0xAA:0));}
+  // nametable 1 (right): variant so scrolling shows a second screen
+  const nt1=(x,y,t)=>{p.vramWrite(0x2400+y*32+x,t);};
+  for(let x=0;x<32;x++){nt1(x,20,4);for(let y=21;y<30;y++)nt1(x,y,5);}
+  for(let i=0;i<10;i++)nt1((i*5+2)%32,2+(i%3),3);
+  for(let x=8;x<20;x++)nt1(x,13,2);nt1(13,12,1);
+  const pal=[0x22,0x16,0x27,0x18, 0x22,0x2A,0x1A,0x0F, 0x22,0x12,0x2C,0x0F, 0x22,0x0F,0x00,0x30,
+             0x22,0x16,0x27,0x30, 0x22,0x2A,0x1A,0x30, 0x22,0x12,0x2C,0x30, 0x22,0x27,0x16,0x30];
+  pal.forEach((v,i)=>p.vramWrite(0x3F00+i,v));
+  // sprites: 0 = ball (sprite-0 hit demo), 1 = star, 2 = face
+  const spr=(i,y,tile,attr,x)=>{p.oam[i*4]=y-1;p.oam[i*4+1]=tile;p.oam[i*4+2]=attr;p.oam[i*4+3]=x;};
+  spr(0,150,6,0,120);spr(1,60,3,1,200);spr(2,100,7,2,40);
+  p.ctrl=0x90;p.mask=0x1E;p.setScroll(0,0);p.v=p.t;
+  return p;
+}
+</script>
+<script>
+'use strict';
+const ppu=loadDemoScene(createPPU());
+const $=id=>document.getElementById(id);
+let playing=true,selectedTile=1;
+const rgbCss=i=>{const c=NES_PALETTE[i&0x3F];return`rgb(${c[0]},${c[1]},${c[2]})`;};
+function drawScreen(){
+  const c=$('screen'),ctx=c.getContext&&c.getContext('2d');
+  if(ctx&&ctx.createImageData){const img=ctx.createImageData(256,240);
+    for(let i=0;i<256*240;i++){const col=NES_PALETTE[ppu.framebuffer[i]&0x3F];
+      img.data[i*4]=col[0];img.data[i*4+1]=col[1];img.data[i*4+2]=col[2];img.data[i*4+3]=255;}
+    ctx.putImageData(img,0,0);}
+  const h=(v,n)=>'$'+v.toString(16).toUpperCase().padStart(n,'0');
+  $('regs').innerHTML=[['掃描線',ppu.scanline],['Dot',ppu.dot],['影格',ppu.frame],
+    ['CTRL $2000',h(ppu.ctrl,2)],['MASK $2001',h(ppu.mask,2)],
+    ['STATUS',h((ppu.status&0x80)|(ppu.sprite0Hit?0x40:0)|(ppu.spriteOverflow?0x20:0),2)],
+    ['Sprite-0 hit',ppu.sprite0Hit?'是':'否'],['Overflow',ppu.spriteOverflow?'是':'否']]
+    .map(([k,v])=>`<div class="stat"><small>${k}</small><b class="mono">${v}</b></div>`).join('');
+  const bits=v=>v.toString(2).padStart(15,'0');
+  $('loopy').textContent=
+`loopy v = ${h(ppu.v,4)}  ${bits(ppu.v)}
+loopy t = ${h(ppu.t,4)}  ${bits(ppu.t)}   x=${ppu.x} w=${ppu.w}
+       yyy NN YYYYY XXXXX
+fineY=${(ppu.v>>12)&7} NT=${(ppu.v>>10)&3} coarseY=${(ppu.v>>5)&31} coarseX=${ppu.v&31}
+最近抓取 NT=${h(ppu.lastFetch.nt,4)} AT=${h(ppu.lastFetch.at,4)} PTlo=${h(ppu.lastFetch.ptLo,4)} PThi=${h(ppu.lastFetch.ptHi,4)}
+移位暫存器 lo=${h(ppu.bgShiftLo,4)} hi=${h(ppu.bgShiftHi,4)}`;
+  $('hitNote').textContent=ppu.sprite0Hit?'⚡ Sprite-0 hit 已觸發：精靈 0 與不透明背景像素重疊（遊戲常用此偵測捲動分割點）。':'將 Sprite 0 拖到磚塊/地面上可觸發 sprite-0 hit。';
+  drawEditors();
+}
+function tilePixelAt(tile,x,y){const lo=ppu.chr[tile*16+y],hi=ppu.chr[tile*16+y+8],bit=7-x;
+  return(((hi>>bit)&1)<<1)|((lo>>bit)&1);}
+function drawEditors(){
+  const pc=$('patCanvas'),pctx=pc.getContext&&pc.getContext('2d');
+  if(pctx){for(let t=0;t<256;t++){const tx=(t%16)*8,ty=Math.floor(t/16)*8;
+    for(let y=0;y<8;y++)for(let x=0;x<8;x++){const v=tilePixelAt(t,x,y);
+      pctx.fillStyle=rgbCss(ppu.vramRead(0x3F00+v));pctx.fillRect(tx+x,ty+y,1,1);}}
+    pctx.strokeStyle='#ffd166';pctx.strokeRect((selectedTile%16)*8+.5,Math.floor(selectedTile/16)*8+.5,7,7);}
+  const nc=$('ntCanvas'),nctx=nc.getContext&&nc.getContext('2d');
+  if(nctx){for(let ty=0;ty<60;ty++)for(let tx=0;tx<64;tx++){
+    const ntBase=0x2000+((ty>=30?2:0)+(tx>=32?1:0))*0x400;
+    const tile=ppu.vramRead(ntBase+(ty%30)*32+(tx%32));
+    for(let y=0;y<8;y++)for(let x=0;x<8;x++){const v=tilePixelAt(tile,x,y);
+      nctx.fillStyle=rgbCss(ppu.vramRead(0x3F00+v));nctx.fillRect(tx*8+x,ty*8+y,1,1);}}}
+  // tile pixel editor
+  const ed=$('tileEdit');
+  if(ed.children.length!==64){ed.innerHTML='';
+    for(let y=0;y<8;y++)for(let x=0;x<8;x++){const b=document.createElement('button');b.className='px';
+      b.dataset.x=x;b.dataset.y=y;b.setAttribute('aria-label',`像素 ${x},${y}`);
+      b.addEventListener('click',()=>{const cur=tilePixelAt(selectedTile,x,y),nv=(cur+1)%4,bit=7-x;
+        for(const base of[0,0x1000]){const a=base+selectedTile*16+y;
+          ppu.chr[a]=(ppu.chr[a]&~(1<<bit))|((nv&1)<<bit);
+          ppu.chr[a+8]=(ppu.chr[a+8]&~(1<<bit))|(((nv>>1)&1)<<bit);}
+        refreshAll();});ed.appendChild(b);}}
+  [...ed.children].forEach(b=>{const v=tilePixelAt(selectedTile,+b.dataset.x,+b.dataset.y);
+    b.style.background=rgbCss(ppu.vramRead(0x3F00+v));b.textContent=v;b.style.color=v>1?'#000':'#fff';});
+  $('tileVal').textContent=selectedTile+' ($'+selectedTile.toString(16).toUpperCase().padStart(2,'0')+')';
+  // palettes
+  const wrap=$('palettes');
+  if(!wrap.children.length){for(let g=0;g<8;g++){const row=document.createElement('div');
+    row.innerHTML=`<small>${g<4?'背景':'精靈'}調色盤 ${g%4}</small>`;const pal=document.createElement('div');pal.className='pal';
+    for(let i=0;i<4;i++){const idx=g*4+i,b=document.createElement('button');b.className='sw';b.dataset.idx=idx;
+      b.setAttribute('aria-label','調色盤 '+idx);
+      b.addEventListener('click',()=>{ppu.vramWrite(0x3F00+idx,(ppu.vramRead(0x3F00+idx)+1)&0x3F);refreshAll();});
+      pal.appendChild(b);}row.appendChild(pal);wrap.appendChild(row);}}
+  wrap.querySelectorAll('.sw').forEach(b=>{b.style.background=rgbCss(ppu.vramRead(0x3F00+(+b.dataset.idx)));});
+}
+function refreshFrame(){ppu.stepFrame();drawScreen();}
+function refreshAll(){refreshFrame();drawEditors();}
+function applyScroll(){const sx=+$('scrollX').value,sy=+$('scrollY').value;
+  $('sxVal').textContent=sx;$('syVal').textContent=sy;ppu.setScroll(sx,sy);}
+function applySprite(){$('spxVal').textContent=$('sprX').value;$('spyVal').textContent=$('sprY').value;
+  ppu.oam[0]=Math.max(0,+$('sprY').value-1);ppu.oam[3]=+$('sprX').value;}
+['scrollX','scrollY'].forEach(id=>$(id).addEventListener('input',()=>{applyScroll();refreshAll();}));
+['sprX','sprY'].forEach(id=>$(id).addEventListener('input',()=>{applySprite();refreshAll();}));
+$('playBtn').addEventListener('click',()=>{playing=!playing;$('playBtn').textContent=playing?'⏸ 暫停':'▶ 播放';});
+$('cycBtn').addEventListener('click',()=>{playing=false;$('playBtn').textContent='▶ 播放';ppu.stepCycle();drawScreen();});
+$('lineBtn').addEventListener('click',()=>{playing=false;$('playBtn').textContent='▶ 播放';ppu.stepScanline();drawScreen();});
+$('frameBtn').addEventListener('click',()=>{playing=false;$('playBtn').textContent='▶ 播放';refreshFrame();});
+$('resetBtn').addEventListener('click',()=>{loadDemoScene(ppu);ppu.reset();ppu.ctrl=0x90;ppu.mask=0x1E;ppu.setScroll(0,0);
+  $('scrollX').value=0;$('scrollY').value=0;$('sprX').value=120;$('sprY').value=150;applyScroll();applySprite();refreshAll();});
+$('bgBtn').addEventListener('click',e=>{ppu.mask^=8;e.target.textContent='背景：'+(ppu.mask&8?'開':'關');refreshFrame();});
+$('sprBtn').addEventListener('click',e=>{ppu.mask^=0x10;e.target.textContent='精靈：'+(ppu.mask&0x10?'開':'關');refreshFrame();});
+$('clipBtn').addEventListener('click',e=>{ppu.mask^=0x06;e.target.textContent='左側 8px 裁切：'+((ppu.mask&6)===6?'關':'開');refreshFrame();});
+$('mirror').addEventListener('change',e=>{ppu.mirroring=e.target.value;refreshFrame();});
+$('tileSel').addEventListener('input',e=>{selectedTile=+e.target.value;drawEditors();});
+$('patCanvas').addEventListener('click',e=>{const r=e.target.getBoundingClientRect();
+  const tx=Math.floor((e.clientX-r.left)/r.width*16),ty=Math.floor((e.clientY-r.top)/r.height*32);
+  if(tx>=0&&tx<16&&ty>=0&&ty<16){selectedTile=ty*16+tx;$('tileSel').value=selectedTile;drawEditors();}});
+$('ntCanvas').addEventListener('click',e=>{const r=e.target.getBoundingClientRect();
+  const tx=Math.floor((e.clientX-r.left)/r.width*64),ty=Math.floor((e.clientY-r.top)/r.height*60);
+  if(tx>=0&&tx<64&&ty>=0&&ty<60){const ntBase=0x2000+((ty>=30?2:0)+(tx>=32?1:0))*0x400;
+    ppu.vramWrite(ntBase+(ty%30)*32+(tx%32),selectedTile);refreshAll();}});
+function loop(){if(playing)refreshFrame();
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(loop);}
+applyScroll();applySprite();refreshAll();
+if(typeof requestAnimationFrame==='function')requestAnimationFrame(loop);
+window.__app={createPPU,loadDemoScene,tileFromRows,NES_PALETTE,ppu,state:{get playing(){return playing;}},refreshFrame};
+</script></body></html>
